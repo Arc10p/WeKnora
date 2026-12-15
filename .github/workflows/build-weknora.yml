@@ -20,6 +20,14 @@ jobs:
         with:
           go-version: '1.26.x'
           cache: false
+      - name: Use upstream fallback tokenizer for FAQ builds
+        run: |
+          cd internal/types
+          grep -Fxq '//go:build cgo' jieba_cgo.go
+          grep -Fxq '//go:build !cgo' jieba_nocgo.go
+          # Only change the disposable checkout. Keep CGO for other dependencies.
+          rm jieba_cgo.go
+          sed -i '1d' jieba_nocgo.go
       - name: Build static Linux backend
         env:
           CGO_ENABLED: '1'
@@ -29,6 +37,8 @@ jobs:
           go build -trimpath -tags netgo,osusergo \
             -ldflags="-s -w -linkmode external -extldflags=-static -X github.com/Tencent/WeKnora/internal/handler.Version=v0.9.1 -X github.com/Tencent/WeKnora/internal/handler.Edition=standard -X google.golang.org/protobuf/reflect/protoregistry.conflictPolicy=warn" \
             -o WeKnora ./cmd/server
+          go version -m ./WeKnora > "$RUNNER_TEMP/modules.txt"
+          if grep -F 'github.com/yanyiwu/gojieba' "$RUNNER_TEMP/modules.txt"; then exit 1; fi
           file WeKnora | grep 'x86-64'
           readelf -d WeKnora > "$RUNNER_TEMP/dynamic.txt"
           if grep NEEDED "$RUNNER_TEMP/dynamic.txt"; then exit 1; fi
