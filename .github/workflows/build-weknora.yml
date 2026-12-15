@@ -20,14 +20,6 @@ jobs:
         with:
           go-version: '1.26.x'
           cache: false
-      - name: Use upstream fallback tokenizer for FAQ builds
-        run: |
-          cd internal/types
-          grep -Fxq '//go:build cgo' jieba_cgo.go
-          grep -Fxq '//go:build !cgo' jieba_nocgo.go
-          # Only change the disposable checkout. Keep CGO for other dependencies.
-          rm jieba_cgo.go
-          sed -i '1d' jieba_nocgo.go
       - name: Build static Linux backend
         env:
           CGO_ENABLED: '1'
@@ -37,8 +29,6 @@ jobs:
           go build -trimpath -tags netgo,osusergo \
             -ldflags="-s -w -linkmode external -extldflags=-static -X github.com/Tencent/WeKnora/internal/handler.Version=v0.9.1 -X github.com/Tencent/WeKnora/internal/handler.Edition=standard -X google.golang.org/protobuf/reflect/protoregistry.conflictPolicy=warn" \
             -o WeKnora ./cmd/server
-          go version -m ./WeKnora > "$RUNNER_TEMP/modules.txt"
-          if grep -F 'github.com/yanyiwu/gojieba' "$RUNNER_TEMP/modules.txt"; then exit 1; fi
           file WeKnora | grep 'x86-64'
           readelf -d WeKnora > "$RUNNER_TEMP/dynamic.txt"
           if grep NEEDED "$RUNNER_TEMP/dynamic.txt"; then exit 1; fi
@@ -46,5 +36,18 @@ jobs:
         with:
           name: WeKnora-linux-amd64
           path: WeKnora
+          if-no-files-found: error
+          retention-days: 14
+      - name: Collect the dictionary matching the backend
+        run: |
+          dict="$(go list -m -f '{{.Dir}}' github.com/yanyiwu/gojieba)/deps/cppjieba/dict"
+          mkdir -p jieba
+          for name in jieba.dict hmm_model user.dict idf stop_words; do
+            cp "$dict/$name.utf8" jieba/
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WeKnora-jieba
+          path: jieba/*.utf8
           if-no-files-found: error
           retention-days: 14
