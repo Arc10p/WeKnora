@@ -1,0 +1,76 @@
+name: WeKnora Linux amd64
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Tencent/WeKnora
+          ref: 71c32af9273482e0dad013d0e3bea2f4d719516c # v0.9.1
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build Web UI
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+          test -s dist/index.html
+      - name: Build standard edition for glibc 2.28
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y patchelf libsqlite3-dev
+          "$CONDA/bin/conda" create -y -p "$RUNNER_TEMP/toolchain" --override-channels -c conda-forge \
+            gcc_linux-64=14 gxx_linux-64=14 sysroot_linux-64=2.28
+          prefix="$RUNNER_TEMP/toolchain"
+          export PATH="$prefix/bin:$PATH"
+          export CC=x86_64-conda-linux-gnu-gcc CXX=x86_64-conda-linux-gnu-g++
+          mkdir -p "$RUNNER_TEMP/headers" lib
+          cp /usr/include/sqlite3*.h "$RUNNER_TEMP/headers/"
+          export CGO_CPPFLAGS="-I$RUNNER_TEMP/headers"
+          export GOFLAGS=-trimpath
+          VERSION=v0.9.1 COMMIT_ID="$(git rev-parse HEAD)" make build-prod
+          cp -L "$prefix/lib/libstdc++.so.6" "$prefix/lib/libgcc_s.so.1" lib/
+          for f in WeKnora lib/libstdc++.so.6 lib/libgcc_s.so.1; do
+            patchelf --force-rpath --set-rpath '$ORIGIN/lib:$ORIGIN' "$f"
+          done
+          dict="github.com/yanyiwu/gojieba@$(go list -m -f '{{.Version}}' github.com/yanyiwu/gojieba)/deps/cppjieba/dict"
+          mkdir -p "$dict"
+          cp -R "$(go env GOMODCACHE)/$dict/." "$dict/"
+          echo "$dict" > "$RUNNER_TEMP/dict-path"
+      - name: Verify runtime dependencies and package
+        shell: bash
+        run: |
+          file WeKnora | grep 'x86-64'
+          ldd ./WeKnora | tee "$RUNNER_TEMP/ldd"
+          if grep -q 'not found' "$RUNNER_TEMP/ldd"; then exit 1; fi
+          grep -F "$PWD/lib/libstdc++.so.6" "$RUNNER_TEMP/ldd"
+          for f in WeKnora lib/*.so.*; do
+            version=$(readelf -V "$f" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+            echo "$f requires $version"
+            dpkg --compare-versions "${version#GLIBC_}" le 2.28
+          done
+          tar -czf weknora.tar.gz WeKnora lib frontend/dist config migrations scripts dataset/samples "$(cat "$RUNNER_TEMP/dict-path")"
+          sha256sum weknora.tar.gz > weknora.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: weknora-v0.9.1-linux-amd64
+          path: |
+            weknora.tar.gz
+            weknora.tar.gz.sha256
+          compression-level: 0
+          retention-days: 14
